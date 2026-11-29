@@ -1,5 +1,5 @@
 // Universal AI service worker: lets the app open with no internet.
-const VERSION = "universal-ai-v10";
+const VERSION = "universal-ai-v13";
 const SHELL = ["/", "/index.html", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png"];
 const FONT_CSS = "https://fonts.googleapis.com/css2?family=Anek+Latin:wdth,wght@75..125,400..800&family=Mukta:wght@400;500;700&display=swap";
 

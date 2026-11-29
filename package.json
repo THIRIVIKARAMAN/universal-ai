@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build && node scripts/precache.js",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "node tests/unit.mjs"
   },
   "license": "MIT",
   "dependencies": {

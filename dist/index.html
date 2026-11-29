@@ -16,11 +16,11 @@
       // Apply the saved theme before the page paints, so it never flashes.
       try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem("universal-ai-theme")) || "system"; } catch (e) { document.documentElement.dataset.theme = "system"; }
     </script>
-    <script type="module" crossorigin src="/assets/main-Dm5PS7RY.js"></script>
+    <script type="module" crossorigin src="/assets/main-DwYcHsGO.js"></script>
     <link rel="modulepreload" crossorigin href="/assets/rolldown-runtime-COiEfhsA.js">
     <link rel="modulepreload" crossorigin href="/assets/modulepreload-polyfill-P2Xu9kJm.js">
     <link rel="modulepreload" crossorigin href="/assets/preload-helper-7y9sWmk5.js">
-    <link rel="stylesheet" crossorigin href="/assets/main-DTOkVznH.css">
+    <link rel="stylesheet" crossorigin href="/assets/main-CxOnBRiG.css">
   </head>
   <body>
     <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -54,6 +54,18 @@
         </button>
 
         <nav class="side-nav" aria-label="Tools">
+          <button class="nav-item" data-view="tutor" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9l9-5 9 5-9 5z" /><path d="M7 11.2V16c0 1.4 2.2 3 5 3s5-1.6 5-3v-4.8M21 9v6" /></svg>
+            Personal tutor
+          </button>
+          <button class="nav-item" data-view="exam" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3.5" width="14" height="17" rx="2.5" /><path d="M9 8.5h6M9 12.5h6M9 16.5h3" /></svg>
+            Exam practice
+          </button>
+          <button class="nav-item" data-view="hybrid" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" /><path d="M10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4" /></svg>
+            Hybrid AI
+          </button>
           <button class="nav-item" data-view="schedule" type="button">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="3" /><path d="M8 3v4M16 3v4M4 10h16" /></svg>
             Schedule <span class="count" id="schedCount" hidden></span>
@@ -91,7 +103,7 @@
           <ul class="side-list" id="chatList"></ul>
         </div>
 
-        <p class="side-foot">Created by Thirivikaraman. Chats are saved only on this device.</p>
+        <p class="side-foot">Chats are saved only on this device.</p>
       </aside>
       <div class="scrim" id="scrim" hidden></div>
 
@@ -152,6 +164,14 @@
               <p class="why" id="routeHint" aria-live="polite"></p>
 
               <div class="dash-grid" aria-label="Tools">
+                <button class="tool-card" type="button" data-go="tutor">
+                  <span class="tc-icon tc-docs"><svg viewBox="0 0 24 24"><path d="M3 9l9-5 9 5-9 5z" /><path d="M7 11.2V16c0 1.4 2.2 3 5 3s5-1.6 5-3v-4.8M21 9v6" /></svg></span>
+                  <strong>Personal tutor</strong><span>Your topic mastery, weak spots and what to revise next</span>
+                </button>
+                <button class="tool-card" type="button" data-go="exam">
+                  <span class="tc-icon tc-sched"><svg viewBox="0 0 24 24"><rect x="5" y="3.5" width="14" height="17" rx="2.5" /><path d="M9 8.5h6M9 12.5h6M9 16.5h3" /></svg></span>
+                  <strong>Exam practice</strong><span>Timed tests from a topic or your own notes, offline too</span>
+                </button>
                 <button class="tool-card" type="button" data-go="docs">
                   <span class="tc-icon tc-docs"><svg viewBox="0 0 24 24"><path d="M7 3h7l5 5v13H7z" /><path d="M14 3v5h5M10 13h6M10 17h6" /></svg></span>
                   <strong>Document AI</strong><span>Summarize or ask about a PDF, Word, Excel or PowerPoint file</span>
@@ -244,6 +264,13 @@
             <ul class="sched-list done" id="schedDone"></ul>
           </div>
         </section>
+
+        <!-- Personal tutor view -->
+        <section class="view view-page" id="view-tutor" hidden></section>
+        <!-- Exam practice view -->
+        <section class="view view-page" id="view-exam" hidden></section>
+        <!-- Hybrid AI view -->
+        <section class="view view-page" id="view-hybrid" hidden></section>
 
         <!-- Document AI view -->
         <section class="view view-page" id="view-docs" hidden>

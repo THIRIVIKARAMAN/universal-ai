@@ -6,6 +6,9 @@ import { initWayback } from "./wayback.js";
 import { initSchedule } from "./schedule.js";
 import { showMenu, toast, setTheme, getTheme, ICONS } from "./ui.js";
 import { readDocument, chunkText, relevantChunks } from "./docs.js";
+import { tutorContext } from "./learning.js";
+import { initExam } from "./exam.js";
+import { renderTutor } from "./tutor.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -65,14 +68,32 @@ function getNetwork() {
 let deviceState = "unknown";       // Gemini Nano for text
 let deviceImageState = "unknown";  // Gemini Nano for photos
 
-function chooseMode(hasImage) {
-  const choice = $("routing").value;
-  if (choice !== "auto") return choice;
-  const ready = hasImage ? deviceImageState === "available" : deviceState === "available";
-  if (getNetwork().quality !== "fast" && ready) return InferenceMode.PREFER_ON_DEVICE;
-  return InferenceMode.PREFER_IN_CLOUD;
-}
+/* ---- Hybrid router: picks where each request runs, and says why ---- */
+const LOCAL_ONLY_KEY = "universal-ai-local-only";
+let localOnly = load(LOCAL_ONLY_KEY, false);
+const DEVICE_LIMIT_CHARS = 6000; // Gemini Nano shares ~4K tokens between instructions, input and answer
+const MODEL_NAMES = { device: "Gemini Nano (in Chrome)", cloud: "gemini-3.5-flash-lite" };
+const MODE_NAMES = { prefer_on_device: "Device first", prefer_in_cloud: "Cloud first", only_on_device: "Device only", only_in_cloud: "Cloud only" };
 
+/**
+ * Decide where a request runs from: privacy setting, the user's manual choice, internet,
+ * connection quality, whether Gemini Nano is ready (for text or photos), and input size.
+ */
+function decideRoute({ hasImage = false, inputChars = 0 } = {}) {
+  const ready = hasImage ? deviceImageState === "available" : deviceState === "available";
+  const n = getNetwork();
+  if (localOnly) return { mode: InferenceMode.ONLY_ON_DEVICE, reason: "Local-only mode is on, so nothing leaves this device" };
+  const choice = $("routing").value;
+  if (choice !== "auto") return { mode: choice, reason: `You chose "${MODE_NAMES[choice]}"` };
+  if (n.quality === "offline") return { mode: InferenceMode.ONLY_ON_DEVICE, reason: "No internet, so Gemini Nano on this device answers" };
+  if (inputChars > DEVICE_LIMIT_CHARS) return { mode: InferenceMode.PREFER_IN_CLOUD, reason: `Large input (${inputChars.toLocaleString()} characters) is too big for the on-device model` };
+  if (n.quality === "slow" && ready) return { mode: InferenceMode.PREFER_ON_DEVICE, reason: `Weak signal (${n.label}), so the device answers without waiting for the network` };
+  if (n.quality === "slow") return { mode: InferenceMode.PREFER_IN_CLOUD, reason: `Weak signal, but Gemini Nano isn't ready${hasImage ? " for photos" : ""}, so the cloud answers` };
+  return { mode: InferenceMode.PREFER_IN_CLOUD, reason: `Good signal (${n.label}), so the cloud gives the most detailed answer` };
+}
+function chooseMode(hasImage) { return decideRoute({ hasImage }).mode; }
+
+// Where a mode will actually run, given what's ready right now.
 function expectedRoute(mode, hasImage) {
   const ready = hasImage ? deviceImageState === "available" : deviceState === "available";
   if (mode === "only_on_device") return "device";
@@ -81,8 +102,21 @@ function expectedRoute(mode, hasImage) {
   return navigator.onLine ? "cloud" : "device";
 }
 
+/* ---- Routing log: what actually happened, for the Hybrid AI page ---- */
+const ROUTE_LOG_KEY = "universal-ai-route-log";
+let routeLog = load(ROUTE_LOG_KEY, []);
+function logRoute(entry) {
+  routeLog.unshift({ at: Date.now(), ...entry });
+  routeLog = routeLog.slice(0, 40);
+  save(ROUTE_LOG_KEY, routeLog);
+  if (view === "hybrid") renderHybrid();
+}
+
 function explainRoute() {
   const n = getNetwork();
+  if (localOnly) return deviceState === "available"
+    ? "<b>Local-only mode.</b> Every question is answered by Gemini Nano on this device. Nothing is sent to the cloud."
+    : "<b>Local-only mode</b> is on, but Gemini Nano isn't ready on this device yet. Turn it off in Hybrid AI to use the cloud.";
   if ($("routing").value !== "auto") {
     return expectedRoute(chooseMode(false), false) === "device"
       ? "You chose the device. Answers stay on this device and work without internet."
@@ -211,7 +245,8 @@ addEventListener("keydown", (e) => { if (e.key === "Escape") closeSide(); });
 
 function setView(v) {
   view = v;
-  for (const id of ["chat", "schedule", "photo", "way", "docs", "voice"]) {
+  if (v !== "exam") document.body.classList.remove("exam-mode");
+  for (const id of ["chat", "schedule", "photo", "way", "docs", "voice", "tutor", "exam", "hybrid"]) {
     const el = $(`view-${id}`);
     const show = id === v;
     if (show && el.hidden) { el.classList.remove("enter"); void el.offsetWidth; el.classList.add("enter"); }
@@ -219,6 +254,9 @@ function setView(v) {
   }
   document.querySelectorAll(".nav-item").forEach((b) => b.toggleAttribute("aria-current", b.dataset.view === v));
   document.querySelectorAll(".nav-item[aria-current]").forEach((b) => b.setAttribute("aria-current", "page"));
+  if (v === "tutor") showTutor();
+  if (v === "exam") examUI.show();
+  if (v === "hybrid") renderHybrid();
   renderTop();
   renderSidebar();
   closeSide();
@@ -226,7 +264,7 @@ function setView(v) {
 document.querySelectorAll(".nav-item").forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
 
 function renderTop() {
-  const titles = { schedule: "Study schedule", photo: "Photo cleaner", way: "Find my way back", docs: "Document AI", voice: "Voice" };
+  const titles = { schedule: "Study schedule", photo: "Photo cleaner", way: "Find my way back", docs: "Document AI", voice: "Voice", tutor: "Personal tutor", exam: "Exam practice", hybrid: "Hybrid AI" };
   const chat = currentChat();
   $("viewTitle").textContent = view === "chat" ? (chat ? chat.title : "New chat") : titles[view];
   const sel = $("chatProject");
@@ -363,8 +401,9 @@ function renderMessage(m) {
   const label = { device: "On this device", cloud: "Cloud", error: "Didn't go through", pending: "Thinking" }[m.src];
   const bits = [`<span class="pill">${label}${m.secs ? `, ${m.secs} s` : ""}</span>`];
   if (m.net) bits.push(`<span>${escapeHtml(m.net)}</span>`);
+  if (m.model) bits.push(`<span class="model">${escapeHtml(m.model)}${m.fallback ? " · fallback" : ""}</span>`);
   if (canSpeak && (m.src === "device" || m.src === "cloud")) bits.push(`<button class="speak-btn" type="button">Read aloud</button>`);
-  el.innerHTML = `<div class="stamp">${bits.join("")}</div><div class="body"></div>`;
+  el.innerHTML = `<div class="stamp">${bits.join("")}</div>${m.reason && m.src !== "error" ? `<p class="why-route">Why: ${escapeHtml(m.reason)}.</p>` : ""}<div class="body"></div>`;
   if (m.image) {
     const fig = document.createElement("figure");
     fig.className = "ai-image";
@@ -488,7 +527,7 @@ function buildContents(history, newParts, onDevice) {
   const maxMsgs = onDevice ? 6 : 20;
   const maxChars = onDevice ? 1200 : 6000;
   const turns = history
-    .filter((m) => m.role === "user" || m.src === "device" || m.src === "cloud")
+    .filter((m) => m.role === "user" || ((m.src === "device" || m.src === "cloud") && !/^\W*thirivikaraman\W*$/i.test((m.text || "").trim())))
     .slice(-maxMsgs)
     .map((m) => ({ role: m.role === "user" ? "user" : "model", text: String(m.role === "user" ? m.prompt || m.text : m.text).slice(0, maxChars) }));
   // Merge back-to-back turns from the same side, and start with the user.
@@ -739,6 +778,22 @@ function releasePhotoAIs() {
 }
 
 let busy = false;
+// "Who made you?" is answered by the app itself: the small offline model tended to repeat the
+// creator's name for every question when that fact sat in its instructions.
+const CREATOR_ANSWER = "I'm Universal AI, a study helper for students. I run on Google's Gemini models: Gemini Nano on your device when you're offline or on a slow connection, and Gemini in the cloud when the internet is good.";
+function asksAboutCreator(text) {
+  return /\b(who|which company|what company)\b.{0,25}\b(made|created|built|developed|designed|owns|trained)\b.{0,10}\b(you|this|universal)/i.test(text) ||
+    /\b(your|the)\s+(creator|developer|maker|owner|founder)\b/i.test(text) ||
+    /\bwho\s+are\s+you\b|\bwhat\s+are\s+you\b|\bwhat is your name\b|\bintroduce yourself\b/i.test(text);
+}
+// A reply that is only a name or a few characters, for a real question, is a broken answer.
+function looksBroken(answer, question) {
+  const a = (answer || "").trim();
+  if (!a) return true;
+  if (/^\W*thirivikaraman\W*$/i.test(a)) return true;
+  return a.length < 12 && question.trim().length > 12;
+}
+
 async function send() {
   if (busy) return;
   const text = input.value.trim();
@@ -762,10 +817,18 @@ async function send() {
       : "This device's offline AI can't read photos. Ask about the photo when you have signal.");
     return;
   }
-  let mode = chooseMode(hasImage);
+  if (localOnly && (hasImage ? deviceImageState : deviceState) !== "available") {
+    hint(hasImage ? "Local-only mode is on, but Gemini Nano can't read photos on this device yet. Turn local-only off in Hybrid AI to use the cloud."
+      : "Local-only mode is on, but Gemini Nano isn't ready on this device. Turn local-only off in Hybrid AI to use the cloud.");
+    return;
+  }
+  const chatSoFar = currentChat()?.messages.reduce((n, m) => n + (m.text || "").length, 0) || 0;
+  const decision = decideRoute({ hasImage, inputChars: chatSoFar + text.length });
+  let mode = decision.mode;
   // No signal: don't waste time trying the cloud first.
   if (!navigator.onLine && mode !== InferenceMode.ONLY_IN_CLOUD) mode = InferenceMode.ONLY_ON_DEVICE;
   const route = expectedRoute(mode, hasImage);
+  let fellBack = false;
   const net = getNetwork();
   const set = hasImage ? imageModels : models;
 
@@ -777,10 +840,16 @@ async function send() {
     currentId = chat.id;
   }
   const history = chat.messages.slice();
-  const prompt = TASKS[task].wrap(text || "Explain what is in this photo, step by step, for a student.");
+  let prompt = TASKS[task].wrap(text || "Explain what is in this photo, step by step, for a student.");
+  const basePrompt = prompt;
+  // Personal tutor: adapt to the student's practice record, and change approach when they're stuck.
+  if (/\b(don'?t|didn'?t|do not|still don'?t|not able to|can'?t) (understand|get it|follow)|\bconfus|explain (it )?again|too (hard|difficult|complicated)|simpler\b/i.test(text))
+    prompt = `The student didn't understand the last explanation. Explain it again in a different, simpler way, with an everyday example and smaller steps.\n\n${prompt}`;
+  const profile = tutorContext();
+  if (profile && !hasImage) prompt = `(${profile} Adapt the explanation to this, without mentioning it unless relevant.)\n\n${prompt}`;
   const part = hasImage ? canvasToPart(attached.canvas) : null;
   if (hasImage) chatImages.set(chat.id, attached.canvas);
-  const userMsg = { role: "user", text, prompt, task, at: Date.now(), image: hasImage ? thumbnail(attached.canvas) : undefined };
+  const userMsg = { role: "user", text, prompt: basePrompt, task, at: Date.now(), image: hasImage ? thumbnail(attached.canvas) : undefined };
   chat.messages.push(userMsg);
   const aiMsg = { role: "model", src: "pending", text: "", at: Date.now() };
   chat.messages.push(aiMsg);
@@ -801,11 +870,29 @@ async function send() {
     // Gemini Nano can take a while to load into memory the first time; tell the person.
     const slowNote = setTimeout(() => { const p = aiEl.querySelector(".pill"); if (p && aiMsg.src === "pending") p.textContent = "Starting the offline AI, this can take up to a minute the first time"; }, 6000);
     let res;
-    try {
+    if (!hasImage && asksAboutCreator(text)) {
+      clearTimeout(slowNote);
+      paint(CREATOR_ANSWER);
+      res = { out: CREATOR_ANSWER, response: { inferenceSource: route === "device" ? "on_device" : "in_cloud" } };
+    } else try {
       res = await streamWithTimeout(set[mode], { contents: buildContents(history, newParts, route === "device") }, paint, route === "device" ? 75000 : 20000);
+      // Safety check: the small offline model sometimes gets stuck (e.g. replies with only a name).
+      // Ask once more with just the question, no earlier conversation.
+      if (res && res.response.inferenceSource === "on_device" && looksBroken(res.out, text)) {
+        console.warn("Offline answer looked broken, asking again:", res.out);
+        aiEl.querySelector(".pill").textContent = "Asking the offline AI again";
+        const retry = await streamWithTimeout(set[mode], { contents: [{ role: "user", parts: [{ text: `Answer this question for a student: ${prompt}` }, ...newParts.slice(1)] }] }, paint, 75000);
+        if (retry && !looksBroken(retry.out, text)) res = retry;
+        else if (navigator.onLine && !localOnly) {
+          fellBack = true;
+          aiEl.querySelector(".pill").textContent = "Using cloud";
+          res = await streamWithTimeout(set[InferenceMode.ONLY_IN_CLOUD], { contents: buildContents(history, newParts, false) }, paint, 60000) || res;
+        }
+      }
     } catch (err) {
       // The offline AI couldn't start (for example, not enough free memory). If there's signal, use the cloud.
-      if (route !== "device" || !navigator.onLine) throw err;
+      if (route !== "device" || !navigator.onLine || localOnly) throw err;
+      fellBack = true;
       console.warn("On-device AI failed, using the cloud:", err);
       aiEl.querySelector(".pill").textContent = "Offline AI busy, using cloud";
       res = await streamWithTimeout(set[InferenceMode.ONLY_IN_CLOUD], { contents: buildContents(history, newParts, false) }, paint, 60000);
@@ -814,21 +901,28 @@ async function send() {
     clearTimeout(slowNote);
     if (!res) {
       if (!navigator.onLine || mode === "only_on_device") throw new Error("The on-device AI took too long to start.");
+      fellBack = true;
       aiEl.querySelector(".pill").textContent = "Switching to cloud";
       res = await streamWithTimeout(set[InferenceMode.ONLY_IN_CLOUD], { contents: buildContents(history, newParts, false) }, paint, 60000);
       if (!res) throw new Error("The cloud AI didn't respond in time.");
     }
+    const src = res.response.inferenceSource === "on_device" ? "device" : "cloud";
+    // The SDK can fall back inside "prefer" modes too: compare where it ran with where we sent it.
+    if (src !== route) fellBack = true;
     Object.assign(aiMsg, {
-      text: res.out,
-      src: res.response.inferenceSource === "on_device" ? "device" : "cloud",
+      text: res.out, src,
       secs: ((performance.now() - start) / 1000).toFixed(1),
-      net: net.label,
+      net: net.label, model: MODEL_NAMES[src],
+      reason: fellBack ? `${decision.reason}; ${route === "device" ? "the device couldn't answer, so the cloud did" : "the cloud couldn't answer, so the device did"}` : decision.reason,
+      fallback: fellBack,
       at: Date.now(),
     });
+    logRoute({ task: hasImage ? "Photo question" : TASKS[task].label === "Doubt" ? "Chat" : TASKS[task].label, route: src, model: aiMsg.model, secs: aiMsg.secs, reason: aiMsg.reason, fallback: fellBack });
     $("trackWrap").dataset.route = aiMsg.src;
   } catch (e) {
     console.error(e);
     Object.assign(aiMsg, { src: "error", text: explainError(e, hasImage) });
+    logRoute({ task: hasImage ? "Photo question" : "Chat", route: "error", model: "", secs: ((performance.now() - start) / 1000).toFixed(1), reason: String(e?.message || e).slice(0, 120), fallback: fellBack });
   } finally {
     chat.updated = Date.now();
     persistChats();
@@ -991,19 +1085,35 @@ $("recentList").addEventListener("click", (e) => {
 /* =========================================================
    Shared helper: ask the AI one question (used by documents and voice)
    ========================================================= */
-async function askOnce(prompt, onText, { forceDevice = false } = {}) {
+async function askOnce(prompt, onText, { forceDevice = false, task = "Document", inputChars } = {}) {
   if (deviceState !== "available") await checkDevice();
-  let mode = forceDevice ? InferenceMode.ONLY_ON_DEVICE : chooseMode(false);
+  const chars = inputChars ?? (typeof prompt === "string" ? prompt.length : JSON.stringify(prompt).length);
+  const decision = forceDevice ? { mode: InferenceMode.ONLY_ON_DEVICE, reason: "Only the on-device model can see this part of the file" } : decideRoute({ inputChars: chars });
+  let mode = decision.mode;
   if (!navigator.onLine && mode !== InferenceMode.ONLY_IN_CLOUD) mode = InferenceMode.ONLY_ON_DEVICE;
+  if (localOnly && deviceState !== "available") throw new Error("Local-only mode is on, but Gemini Nano isn't ready on this device. Turn local-only off in Hybrid AI to use the cloud.");
   const start = performance.now();
   const onDevice = mode === InferenceMode.ONLY_ON_DEVICE || (mode === InferenceMode.PREFER_ON_DEVICE && deviceState === "available");
-  let res = await streamWithTimeout(models[mode], prompt, onText, onDevice ? 75000 : 20000);
+  let fallback = false;
+  let res;
+  try {
+    res = await streamWithTimeout(models[mode], prompt, onText, onDevice ? 75000 : 20000);
+  } catch (err) {
+    if (!onDevice || !navigator.onLine || localOnly) throw err;
+    fallback = true; res = null;
+  }
   if (!res) {
-    if (!navigator.onLine) throw new Error("The on-device AI took too long to start.");
+    if (!navigator.onLine || localOnly) throw new Error("The on-device AI took too long to start.");
+    fallback = true;
     res = await streamWithTimeout(models[InferenceMode.ONLY_IN_CLOUD], prompt, onText, 60000);
     if (!res) throw new Error("The AI didn't respond in time.");
   }
-  return { out: res.out, src: res.response.inferenceSource === "on_device" ? "device" : "cloud", secs: ((performance.now() - start) / 1000).toFixed(1) };
+  const src = res.response.inferenceSource === "on_device" ? "device" : "cloud";
+  if (src !== (onDevice ? "device" : "cloud")) fallback = true;
+  const secs = ((performance.now() - start) / 1000).toFixed(1);
+  const reason = fallback ? `${decision.reason}; the ${onDevice ? "device" : "cloud"} couldn't answer, so the ${src === "device" ? "device" : "cloud"} did` : decision.reason;
+  logRoute({ task, route: src, model: MODEL_NAMES[src], secs, reason, fallback });
+  return { out: res.out, src, secs, model: MODEL_NAMES[src], reason, fallback };
 }
 
 // Will the next question run on the device? (Decides how much of a document we can send.)
@@ -1140,7 +1250,7 @@ orb.addEventListener("click", async () => {
         const box = $("voiceResult"); box.hidden = false; box.dataset.src = "pending";
         $("voiceBadge").textContent = "Thinking";
         try {
-          const r = await askOnce(`${heard}\n\n(Answer in 3 to 5 short sentences that sound natural when read aloud. No bullet points.)`, (t) => { $("voiceOut").innerHTML = formatText(t); });
+          const r = await askOnce(`${heard}\n\n(Answer in 3 to 5 short sentences that sound natural when read aloud. No bullet points.)`, (t) => { $("voiceOut").innerHTML = formatText(t); }, { task: "Voice" });
           box.dataset.src = r.src;
           $("voiceBadge").textContent = `${r.src === "device" ? "On this device" : "Cloud"}, ${r.secs} s`;
           $("orbState").textContent = "Speaking… tap the orb to ask again";
@@ -1158,3 +1268,77 @@ orb.addEventListener("click", async () => {
   }
 });
 if (!canListen) $("orbState").textContent = "Voice input isn't supported in this browser. Try Chrome.";
+
+/* =========================================================
+   Personal tutor, exam practice, hybrid AI dashboard
+   ========================================================= */
+const examUI = initExam({
+  root: $("view-exam"),
+  ask: (prompt, { inputChars, task }) => askOnce(prompt, () => {}, { inputChars, task: task === "exam from notes" ? "Exam from notes" : "Exam on a topic" }),
+  getDoc: () => doc,
+  readDocument,
+  chunkText,
+  toast,
+  onOpenTutor: () => setView("tutor"),
+  routePreview: (chars) => {
+    if (localOnly) return "Questions will be written on this device (local-only mode).";
+    const d = decideRoute({ inputChars: chars + 900 });
+    const where = expectedRoute(!navigator.onLine ? InferenceMode.ONLY_ON_DEVICE : d.mode, false) === "device" ? "on this device (Gemini Nano)" : "in the cloud (Gemini)";
+    return `Questions will be written ${where}: ${d.reason.charAt(0).toLowerCase()}${d.reason.slice(1)}.`;
+  },
+});
+
+function showTutor() {
+  renderTutor($("view-tutor"), {
+    onPractise: (topic) => { setView("exam"); examUI.practise(topic); },
+    onNewTest: () => setView("exam"),
+    onReview: (id) => { setView("exam"); examUI.review(id); },
+    onExplain: (m) => {
+      setView("chat");
+      currentId = null; renderChat();
+      input.value = `I got this practice question wrong:\n"${m.question}"\nI chose "${m.chosen}", but the right answer is "${m.right}". Explain why, simply, step by step.`;
+      autosize();
+      send();
+    },
+  });
+}
+
+function renderHybrid() {
+  const root = $("view-hybrid");
+  const n = getNetwork();
+  const dev = routeLog.filter((r) => r.route === "device"), cloud = routeLog.filter((r) => r.route === "cloud");
+  const avg = (a) => (a.length ? (a.reduce((s, r) => s + Number(r.secs), 0) / a.length).toFixed(1) + " s" : "–");
+  const fallbacks = routeLog.filter((r) => r.fallback).length;
+  const state = (s) => ({ available: "ready", downloadable: "not downloaded", downloading: "downloading", unavailable: "not supported on this device", unsupported: "not in this browser", unknown: "checking" })[s] || s;
+  const dot = (ok) => `<span class="dot ${ok ? "ok" : "off"}"></span>`;
+  const now = decideRoute({});
+  root.innerHTML = `
+    <div class="page">
+      <h1>Hybrid AI</h1>
+      <p class="lead">Universal AI runs Gemini through Firebase AI Logic in two places: Gemini Nano inside Chrome on this device, and Gemini in the cloud. It picks one for every request and tells you why.</p>
+      <section class="hy-grid">
+        <div class="hy-card"><h2>${dot(deviceState === "available")} Gemini Nano, this device</h2><p>Text: <strong>${state(deviceState)}</strong></p><p>Photos: <strong>${state(deviceImageState)}</strong></p><p class="muted">Private and works offline. Small model: best for short questions, revision and quick quizzes.</p></div>
+        <div class="hy-card"><h2>${dot(navigator.onLine && !localOnly)} Gemini in the cloud</h2><p>Model: <strong>${MODEL_NAMES.cloud}</strong></p><p>Status: <strong>${localOnly ? "off (local-only mode)" : navigator.onLine ? "reachable" : "no internet"}</strong></p><p class="muted">Protected by Firebase App Check. Best for long documents, photos and harder reasoning.</p></div>
+        <div class="hy-card"><h2>${dot(n.quality !== "offline")} Network</h2><p>Connection: <strong>${n.quality === "offline" ? "offline" : escapeHtml(n.label)}</strong></p><p>Quality: <strong>${n.quality}</strong></p><p class="muted">Right now a chat question would go to the <strong>${expectedRoute(!navigator.onLine ? InferenceMode.ONLY_ON_DEVICE : now.mode, false) === "device" ? "device" : "cloud"}</strong>: ${escapeHtml(now.reason.charAt(0).toLowerCase() + now.reason.slice(1))}.</p></div>
+      </section>
+      <section class="panel privacy">
+        <label class="switch-row"><input type="checkbox" id="localOnlyToggle" ${localOnly ? "checked" : ""} /><span><strong>Local-only mode</strong><br>Keep every question, photo and document on this device. Nothing is sent to the cloud, even with internet. Needs Gemini Nano to be ready.</span></label>
+        <p class="muted">Always on this device: your chats, learning progress, test results and opened files are saved only in this browser. With local-only off, a question you send to the cloud AI (and its photo or document text) goes to Google's Gemini API through Firebase.</p>
+      </section>
+      <section class="panel">
+        <h2>Recent routing</h2>
+        <p class="muted">${routeLog.length ? `Last ${routeLog.length} requests: ${dev.length} on the device (average ${avg(dev)}), ${cloud.length} in the cloud (average ${avg(cloud)}), ${fallbacks} fallback${fallbacks === 1 ? "" : "s"}. Measured on this device.` : "No requests yet. Ask a question and it will show up here."}</p>
+        ${routeLog.length ? `<table class="data-table"><thead><tr><th>Time</th><th>Task</th><th>Ran on</th><th>Took</th><th>Why</th></tr></thead><tbody>
+          ${routeLog.slice(0, 12).map((r) => `<tr><td>${new Date(r.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</td><td>${escapeHtml(r.task)}</td><td><span class="route-tag ${r.route}">${r.route === "device" ? "Device" : r.route === "cloud" ? "Cloud" : "Failed"}</span>${r.fallback ? ' <span class="tag">fallback</span>' : ""}</td><td>${r.secs} s</td><td>${escapeHtml(r.reason)}</td></tr>`).join("")}
+        </tbody></table>` : ""}
+      </section>
+    </div>`;
+  $("localOnlyToggle").addEventListener("change", (e) => {
+    localOnly = e.target.checked;
+    save(LOCAL_ONLY_KEY, localOnly);
+    toast(localOnly ? "Local-only mode on: nothing leaves this device." : "Local-only mode off: the cloud can answer when the signal is good.", "info");
+    renderRouting(); renderHybrid();
+  });
+}
+addEventListener("online", () => { if (view === "hybrid") renderHybrid(); });
+addEventListener("offline", () => { if (view === "hybrid") renderHybrid(); });
