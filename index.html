@@ -74,11 +74,15 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h3l2-2.5h6L17 7h3v12H4z" /><circle cx="12" cy="13" r="3.6" /></svg>
             Photo cleaner
           </button>
-          <button class="nav-item" data-view="way" type="button">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-6.2-6.5-11A6.5 6.5 0 0 1 18.5 10c0 4.8-6.5 11-6.5 11z" /><circle cx="12" cy="10" r="2.4" /></svg>
-            Find my way back
-          </button>
         </nav>
+
+        <div class="side-group">
+          <div class="side-head"><span>Maps</span></div>
+          <button class="nav-item" data-view="map" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4L3.5 6v14L9 18l6 2 5.5-2V4L15 6z" /><path d="M9 4v14M15 6v14" /></svg>
+            Explore Map
+          </button>
+        </div>
 
         <div class="side-group">
           <div class="side-head">
@@ -180,9 +184,9 @@
                   <span class="tc-icon tc-voice"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" /></svg></span>
                   <strong>Voice</strong><span>Speak your question and hear the answer</span>
                 </button>
-                <button class="tool-card" type="button" data-go="way">
+                <button class="tool-card" type="button" data-go="map">
                   <span class="tc-icon tc-map"><svg viewBox="0 0 24 24"><path d="M12 21s-6.5-6.2-6.5-11A6.5 6.5 0 0 1 18.5 10c0 4.8-6.5 11-6.5 11z" /><circle cx="12" cy="10" r="2.4" /></svg></span>
-                  <strong>Find my way back</strong><span>Map with signal, compass arrow without</span>
+                  <strong>Explore Map</strong><span>Chennai routes, online and offline</span>
                 </button>
                 <button class="tool-card" type="button" data-go="schedule">
                   <span class="tc-icon tc-sched"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="15" rx="3" /><path d="M8 3v4M16 3v4M4 10h16" /></svg></span>
@@ -261,6 +265,8 @@
           </div>
         </section>
 
+        <!-- Explore Map view -->
+        <section class="view view-map" id="view-map" hidden></section>
         <!-- Personal tutor view -->
         <section class="view view-page" id="view-tutor" hidden></section>
         <!-- Exam practice view -->
@@ -346,34 +352,6 @@
               <div class="stamp"><span class="pill" id="voiceBadge"></span></div>
               <div class="body" id="voiceOut"></div>
             </div>
-          </div>
-        </section>
-
-        <!-- Way back view -->
-        <section class="view view-page" id="view-way" hidden>
-          <div class="page">
-            <h1>Find my way back</h1>
-            <p class="lead">Save a place like home or your hostel. With signal you get a map; without signal, a compass arrow and the distance. Works best on a phone with GPS.</p>
-            <div class="tool-actions">
-              <button class="secondary" id="saveHomeBtn" type="button">Save where I am now</button>
-              <button class="primary" id="guideBtn" type="button">Show me the way</button>
-            </div>
-            <p class="tool-status" id="wayStatus">No place saved yet. Save your home while you're there.</p>
-            <div class="compass" id="compass" hidden>
-              <div class="dial" aria-hidden="true">
-                <span class="north">N</span>
-                <svg class="needle" id="needle" viewBox="0 0 100 100"><path d="M50 8 L64 58 L50 50 L36 58 Z" /></svg>
-              </div>
-              <div class="compass-read">
-                <strong id="wayDistance">–</strong>
-                <span id="wayDirection"></span>
-              </div>
-            </div>
-            <div class="map-wrap" id="mapWrap" hidden>
-              <iframe id="mapFrame" title="Map to your saved place" loading="lazy" referrerpolicy="no-referrer-when-downgrade"></iframe>
-              <a class="link-btn" id="mapLink" target="_blank" rel="noopener">Open walking directions in Google Maps</a>
-            </div>
-            <button class="link-btn" id="safetyBtn" type="button">Ask the AI what to do if I'm lost</button>
           </div>
         </section>
       </div>

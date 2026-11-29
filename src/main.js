@@ -2,11 +2,12 @@ import { models, imageModels, InferenceMode, editImageInCloud } from "./firebase
 import { load, save, uid, escapeHtml } from "./store.js";
 import { fileToImage, drawScaled, canvasToPart, thumbnail, enhance } from "./photo.js";
 import { listen, stopListening, speak, stopSpeaking, canListen, canSpeak } from "./voice.js";
-import { initWayback } from "./wayback.js";
 import { initSchedule } from "./schedule.js";
 import { showMenu, toast, setTheme, getTheme, ICONS } from "./ui.js";
 import { readDocument, chunkText, relevantChunks } from "./docs.js";
 import { tutorContext } from "./learning.js";
+import { answerOffline, groundingFor } from "./offline-facts.js";
+import { resizeClassic, removeBlurClassic, sharpness as sharpnessOf } from "./sharpen.js";
 import { initExam } from "./exam.js";
 import { renderTutor } from "./tutor.js";
 
@@ -199,18 +200,9 @@ async function checkDevice() {
   if (deviceState === "available") warmUpDevice();
 }
 
-// Load Gemini Nano into memory in the background, so the first offline answer starts quickly.
-let warmSession = null;
-function warmUpDevice() {
-  if (warmSession || !("LanguageModel" in self)) return;
-  const idle = self.requestIdleCallback || ((f) => setTimeout(f, 1500));
-  idle(() => {
-    warmSession = LanguageModel.create({
-      expectedInputs: [{ type: "text", languages: ["en"] }],
-      expectedOutputs: [{ type: "text", languages: ["en"] }],
-    }).catch(() => { warmSession = null; });
-  });
-}
+// (No separate warm-up session: every Gemini Nano call, including the first, goes through
+// Firebase AI Logic. LanguageModel is only used above to read the model's download status.)
+function warmUpDevice() {}
 
 $("downloadBtn").addEventListener("click", async () => {
   const forImages = downloadTarget === "image";
@@ -244,9 +236,10 @@ $("scrim").addEventListener("click", closeSide);
 addEventListener("keydown", (e) => { if (e.key === "Escape") closeSide(); });
 
 function setView(v) {
+  if (v === "way") v = "map"; // old "Find my way back" links open Explore Map
   view = v;
   if (v !== "exam") document.body.classList.remove("exam-mode");
-  for (const id of ["chat", "schedule", "photo", "way", "docs", "voice", "tutor", "exam", "hybrid"]) {
+  for (const id of ["chat", "schedule", "photo", "docs", "voice", "tutor", "exam", "hybrid", "map"]) {
     const el = $(`view-${id}`);
     const show = id === v;
     if (show && el.hidden) { el.classList.remove("enter"); void el.offsetWidth; el.classList.add("enter"); }
@@ -257,6 +250,7 @@ function setView(v) {
   if (v === "tutor") showTutor();
   if (v === "exam") examUI.show();
   if (v === "hybrid") renderHybrid();
+  if (v === "map") showMap();
   renderTop();
   renderSidebar();
   closeSide();
@@ -264,7 +258,7 @@ function setView(v) {
 document.querySelectorAll(".nav-item").forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
 
 function renderTop() {
-  const titles = { schedule: "Study schedule", photo: "Photo cleaner", way: "Find my way back", docs: "Document AI", voice: "Voice", tutor: "Personal tutor", exam: "Exam practice", hybrid: "Hybrid AI" };
+  const titles = { schedule: "Study schedule", photo: "Photo cleaner", docs: "Document AI", voice: "Voice", tutor: "Personal tutor", exam: "Exam practice", hybrid: "Hybrid AI", map: "Explore Map" };
   const chat = currentChat();
   $("viewTitle").textContent = view === "chat" ? (chat ? chat.title : "New chat") : titles[view];
   const sel = $("chatProject");
@@ -627,6 +621,8 @@ function canvasFrom(src) {
 }
 
 async function editPhotoInChat(kind, text, source, fromAttachment) {
+  // Background removal needs an AI model; in this build all AI goes through Firebase AI Logic (Gemini).
+  if (kind === "background" && !__EXTRA_PHOTO_AI__) kind = "cloud";
   let chat = currentChat();
   if (!chat) {
     chat = { id: uid(), title: (text || "Photo").slice(0, 48), projectId: projectFilter, updated: Date.now(), messages: [] };
@@ -645,7 +641,21 @@ async function editPhotoInChat(kind, text, source, fromAttachment) {
   const start = performance.now();
   try {
     let out, note = "", transparent = false;
-    if (kind === "upscale") {
+    if (kind === "upscale" && !__EXTRA_PHOTO_AI__) {
+      const scale = /\b(4 ?x|4 ?times|four|4k|max(imum)?)\b/i.test(text) ? 4 : 2;
+      out = resizeClassic(source, scale);
+      note = `Here's a ${scale}x bigger version (${out.width} × ${out.height} pixels), enlarged on your device with smooth resizing and a light sharpen, so it works without internet. It can't add detail that isn't in the photo.`;
+    } else if (kind === "sharpen" && !__EXTRA_PHOTO_AI__) {
+      aiMsg.text = "Measuring the blur and removing it on this device…"; renderChat();
+      const res = await removeBlurClassic(source);
+      out = res.canvas;
+      const gain = Math.round((sharpnessOf(out) / sharpnessOf(canvasFrom(source)) - 1) * 100);
+      note = res.kind === "focus" ? `This photo was out of focus (blur size about ${res.sigma.toFixed(1)} pixels). I measured the blur and reversed it, so edges are about ${gain}% crisper. Done on your device, so it works without internet.`
+        : res.kind === "heavy" ? `This photo is very blurred (blur size about ${res.sigma.toFixed(1)} pixels). I reversed as much as can be done without creating halos (edges about ${gain}% crisper). Detail the blur fully erased can't be brought back; retaking the photo works best.`
+        : res.kind === "shake" ? `This photo looks blurred by a shaky hand. Reversing shake from one photo isn't reliable, so I only sharpened it gently (edges about ${gain}% crisper). Retaking it is the best fix.`
+        : res.kind === "light" ? `This photo was only slightly soft, so I sharpened it gently: edges are about ${gain}% crisper. Done on your device.`
+        : "This photo is already sharp, so I left it unchanged: sharpening it more would only add noise and halos.";
+    } else if (__EXTRA_PHOTO_AI__ && kind === "upscale") {
       const { upscale } = await import("./superres.js");
       const scale = /\b(4 ?x|4 ?times|four|4k|max(imum)?)\b/i.test(text) ? 4 : 2;
       const crisp = /\b(crisp|sharp|sharpest|maximum detail)\b/i.test(text);
@@ -657,7 +667,7 @@ async function editPhotoInChat(kind, text, source, fromAttachment) {
       note = `Here's a ${scale}x bigger version (${out.width} × ${out.height} pixels), upscaled with Real-ESRGAN on your device, so it works without internet.`;
       if (out.reducedFirst) note += " The photo was very large, so I first reduced it to a size this device can handle.";
       note += crisp ? " I used the crispest setting; ask for \"balanced\" if textures look too smooth." : " Ask for \"crisp\" if you want an even sharper look.";
-    } else if (kind === "sharpen") {
+    } else if (__EXTRA_PHOTO_AI__ && kind === "sharpen") {
       const { removeBlurInBackground, sharpness } = await import("./superres.js");
       aiMsg.text = "Measuring the blur and removing it on this device…"; renderChat();
       const res = await removeBlurInBackground(source);
@@ -711,7 +721,7 @@ async function editPhotoInChat(kind, text, source, fromAttachment) {
       note = isDoc
         ? "Here's a cleaned-up scan: shadows removed, black-and-white, sharper text. Done on your device, so it works without internet."
         : "Here's a brighter, sharper version. Done on your device, so it works without internet.";
-    } else if (kind === "background") {
+    } else if (__EXTRA_PHOTO_AI__ && kind === "background") {
       const { replaceBackground, backgroundFromText } = await import("./segment.js");
       const bg = backgroundFromText(text);
       transparent = bg === "transparent";
@@ -732,7 +742,7 @@ async function editPhotoInChat(kind, text, source, fromAttachment) {
         : "I removed the background and the crowd and kept the main person.";
       note += " Done on your device, so it works without internet." + engineNote;
     } else {
-      if (!navigator.onLine) throw new Error("Edits like this need the cloud AI, and there's no signal. Offline I can still remove the background or clean up the photo.");
+      if (!navigator.onLine) throw new Error(__EXTRA_PHOTO_AI__ ? "Edits like this need the cloud AI, and there's no signal. Offline I can still remove the background or clean up the photo." : "Edits like this need the cloud AI (Gemini), and there's no signal. Offline I can still clean up, sharpen or enlarge the photo.");
       const part = canvasToPart(source, 1280, 0.9);
       const res = await editImageInCloud(part.data, text);
       out = await loadImage(`data:${res.mimeType};base64,${res.data}`);
@@ -755,7 +765,7 @@ async function editPhotoInChat(kind, text, source, fromAttachment) {
     Object.assign(aiMsg, {
       src: "error",
       text: /quota|billing|permission|not found|404|429|403/i.test(msg) && kind === "cloud"
-        ? `The cloud photo editor isn't available on this project's free plan right now. I can still remove backgrounds and clean up photos on your device. (${msg})`
+        ? `The cloud photo editor isn't available on this project's free plan right now. I can still clean up, sharpen or enlarge photos on your device. (${msg})`
         : msg,
     });
   } finally {
@@ -770,7 +780,7 @@ async function editPhotoInChat(kind, text, source, fromAttachment) {
 // Photo AIs use a lot of memory; on an 8 GB laptop that can stop Gemini Nano from starting.
 // Free them after each photo job (they reload from the saved copies, so offline still works).
 function releasePhotoAIs() {
-  setTimeout(() => {
+  if (__EXTRA_PHOTO_AI__) setTimeout(() => {
     import("./facerestore.js").then((m) => m.releaseFaceRestorer()).catch(() => {});
     import("./superres.js").then((m) => m.releaseUpscaler()).catch(() => {});
     import("./matting.js").then((m) => m.releaseMatting()).catch(() => {});
@@ -847,6 +857,11 @@ async function send() {
     prompt = `The student didn't understand the last explanation. Explain it again in a different, simpler way, with an everyday example and smaller steps.\n\n${prompt}`;
   const profile = tutorContext();
   if (profile && !hasImage) prompt = `(${profile} Adapt the explanation to this, without mentioning it unless relevant.)\n\n${prompt}`;
+  // Offline model: hand it checked facts and exact sums that the question mentions, so it doesn't guess them.
+  if (route === "device" && !hasImage) {
+    const facts = groundingFor(text);
+    if (facts.length) prompt = `Verified facts (correct; use them if they are relevant):\n- ${facts.join("\n- ")}\n\n${prompt}`;
+  }
   const part = hasImage ? canvasToPart(attached.canvas) : null;
   if (hasImage) chatImages.set(chat.id, attached.canvas);
   const userMsg = { role: "user", text, prompt: basePrompt, task, at: Date.now(), image: hasImage ? thumbnail(attached.canvas) : undefined };
@@ -870,10 +885,16 @@ async function send() {
     // Gemini Nano can take a while to load into memory the first time; tell the person.
     const slowNote = setTimeout(() => { const p = aiEl.querySelector(".pill"); if (p && aiMsg.src === "pending") p.textContent = "Starting the offline AI, this can take up to a minute the first time"; }, 6000);
     let res;
+    const exact = !hasImage && (route === "device" || !navigator.onLine) && task === "ask" ? answerOffline(text) : null;
     if (!hasImage && asksAboutCreator(text)) {
       clearTimeout(slowNote);
       paint(CREATOR_ANSWER);
       res = { out: CREATOR_ANSWER, response: { inferenceSource: route === "device" ? "on_device" : "in_cloud" } };
+    } else if (exact) {
+      // Offline: exact calculations and checked facts are answered on the device without guessing.
+      clearTimeout(slowNote);
+      paint(exact.text);
+      res = { out: exact.text, response: { inferenceSource: "on_device" } };
     } else try {
       res = await streamWithTimeout(set[mode], { contents: buildContents(history, newParts, route === "device") }, paint, route === "device" ? 75000 : 20000);
       // Safety check: the small offline model sometimes gets stuck (e.g. replies with only a name).
@@ -916,6 +937,10 @@ async function send() {
       reason: fellBack ? `${decision.reason}; ${route === "device" ? "the device couldn't answer, so the cloud did" : "the cloud couldn't answer, so the device did"}` : decision.reason,
       fallback: fellBack,
       at: Date.now(),
+    });
+    if (exact) Object.assign(aiMsg, {
+      model: exact.kind === "fact" ? "Checked fact list (this device)" : "Calculator (this device)",
+      reason: `Answered exactly on this device with the ${exact.kind === "fact" ? "checked fact list" : "calculator"}, so no AI guess was needed`,
     });
     logRoute({ task: hasImage ? "Photo question" : TASKS[task].label === "Doubt" ? "Chat" : TASKS[task].label, route: src, model: aiMsg.model, secs: aiMsg.secs, reason: aiMsg.reason, fallback: fellBack });
     $("trackWrap").dataset.route = aiMsg.src;
@@ -992,12 +1017,6 @@ function alertLead(msg) { document.querySelector("#view-photo .lead").textConten
 /* =========================================================
    Other tools
    ========================================================= */
-initWayback();
-$("safetyBtn").addEventListener("click", () => {
-  currentId = null; setView("chat"); renderChat();
-  input.value = "I'm lost and my phone has little or no signal. Give me short, practical safety steps to get back home in India.";
-  autosize(); send();
-});
 
 const schedule = initSchedule({
   getProjects: () => projects,
@@ -1026,6 +1045,7 @@ if ("serviceWorker" in navigator && location.protocol !== "file:") {
   // Save the background-remover model for offline use, quietly, when the connection is good.
   const warmMatting = () => {
     const c = navigator.connection;
+    if (!__EXTRA_PHOTO_AI__) return;
     if (!navigator.onLine || c?.saveData || /2g/.test(c?.effectiveType || "")) return;
     (self.requestIdleCallback || setTimeout)(() => Promise.all([import("./matting.js").then((m) => m.prepareOffline()), import("./superres.js").then((m) => m.prepareUpscaler())]).catch(() => {}));
   };
@@ -1062,7 +1082,7 @@ $("toolsBtn").addEventListener("click", (e) => {
     { label: "Document AI", hint: "PDF, Word, Excel, PowerPoint", icon: ICONS.doc, action: () => setView("docs") },
     { label: "Photo cleaner", hint: "Works offline", icon: ICONS.photo, action: () => setView("photo") },
     { label: "Voice", hint: "Speak and listen", icon: ICONS.voice, action: () => setView("voice") },
-    { label: "Find my way back", hint: "Map or compass", icon: ICONS.map, action: () => setView("way") },
+    { label: "Explore Map", hint: "Chennai routes, works offline", icon: ICONS.map, action: () => setView("map") },
     { label: "Study schedule", hint: "Plan and get reminders", icon: ICONS.cal, action: () => setView("schedule") },
   ], { title: "AI tools" });
 });
@@ -1315,7 +1335,7 @@ function renderHybrid() {
   root.innerHTML = `
     <div class="page">
       <h1>Hybrid AI</h1>
-      <p class="lead">Universal AI runs Gemini through Firebase AI Logic in two places: Gemini Nano inside Chrome on this device, and Gemini in the cloud. It picks one for every request and tells you why.</p>
+      <p class="lead">Universal AI runs Gemini through Firebase AI Logic in two places: Gemini Nano inside Chrome on this device, and Gemini in the cloud. It picks one for every request and tells you why. Offline, sums and common facts are worked out exactly on the device before Nano is asked. <a href="/offline-test.html" target="_blank" rel="noopener">Run the 5,000-question offline test</a>.</p>
       <section class="hy-grid">
         <div class="hy-card"><h2>${dot(deviceState === "available")} Gemini Nano, this device</h2><p>Text: <strong>${state(deviceState)}</strong></p><p>Photos: <strong>${state(deviceImageState)}</strong></p><p class="muted">Private and works offline. Small model: best for short questions, revision and quick quizzes.</p></div>
         <div class="hy-card"><h2>${dot(navigator.onLine && !localOnly)} Gemini in the cloud</h2><p>Model: <strong>${MODEL_NAMES.cloud}</strong></p><p>Status: <strong>${localOnly ? "off (local-only mode)" : navigator.onLine ? "reachable" : "no internet"}</strong></p><p class="muted">Protected by Firebase App Check. Best for long documents, photos and harder reasoning.</p></div>
@@ -1342,3 +1362,16 @@ function renderHybrid() {
 }
 addEventListener("online", () => { if (view === "hybrid") renderHybrid(); });
 addEventListener("offline", () => { if (view === "hybrid") renderHybrid(); });
+
+/* =========================================================
+   Explore Map (loaded only when opened)
+   ========================================================= */
+let mapUI = null;
+async function showMap() {
+  try {
+    if (!mapUI) { const { initMap } = await import("./map.js"); mapUI = initMap($("view-map"), { toast }); window.__exploreMap = mapUI; }
+    mapUI.refresh();
+  } catch (e) {
+    $("view-map").innerHTML = `<div class="page"><h1>Explore Map</h1><p class="lead">The map couldn't open (${escapeHtml(e.message)}). Open the app once with internet so it's saved for offline use, then try again.</p></div>`;
+  }
+}

@@ -1,5 +1,5 @@
 // Universal AI service worker: lets the app open with no internet.
-const VERSION = "universal-ai-v13";
+const VERSION = "universal-ai-v16";
 const SHELL = ["/", "/index.html", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png"];
 const FONT_CSS = "https://fonts.googleapis.com/css2?family=Anek+Latin:wdth,wght@75..125,400..800&family=Mukta:wght@400;500;700&display=swap";
 
@@ -32,7 +32,8 @@ self.addEventListener("install", (event) => {
 
 self.addEventListener("activate", (event) => {
   event.waitUntil((async () => {
-    for (const key of await caches.keys()) if (key !== VERSION) await caches.delete(key);
+    // Remove only older versions of the app's own files. Saved AI models and map tiles stay.
+    for (const key of await caches.keys()) if (key.startsWith("universal-ai-v") && key !== VERSION) await caches.delete(key);
     await self.clients.claim();
   })());
   // Then quietly fetch the big engines (photo background remover, PDF reader) for offline use.
@@ -65,7 +66,11 @@ self.addEventListener("fetch", (event) => {
   const sameOrigin = url.origin === self.location.origin;
   const isFont = url.hostname === "fonts.googleapis.com" || url.hostname === "fonts.gstatic.com";
   const isModel = url.hostname === "storage.googleapis.com" && url.pathname.startsWith("/mediapipe-models/");
-  if (!sameOrigin && !isFont && !isModel) return; // AI, App Check and maps go straight to the network.
+  // Map tiles: keep a copy of every tile the student looks at, so viewed areas work offline.
+  // Only tiles that are actually viewed are saved (no bulk downloading, per the tile providers' policies).
+  if (TILE_HOSTS.some((h) => url.hostname.endsWith(h))) { event.respondWith(tile(req)); return; }
+  if (sameOrigin && url.pathname.startsWith("/offline-maps/")) return; // saved by the map itself, not here
+  if (!sameOrigin && !isFont && !isModel) return; // AI, App Check and map search go straight to the network.
 
   // Pages: try the network for the latest version, fall back to the saved copy.
   if (req.mode === "navigate") {
@@ -94,3 +99,26 @@ self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   event.waitUntil(self.clients.matchAll({ type: "window" }).then((list) => (list[0] ? list[0].focus() : self.clients.openWindow("/"))));
 });
+
+const TILE_CACHE = "universal-ai-map-tiles";
+const TILE_HOSTS = ["tile.openstreetmap.org", "tile.openstreetmap.fr", "tile.opentopomap.org", "tiles.openrailwaymap.org"];
+const MAX_TILES = 4000; // about 60-100 MB at most
+let tileWrites = 0;
+async function tile(req) {
+  const cache = await caches.open(TILE_CACHE);
+  const hit = await cache.match(req.url);
+  // Use the saved copy straight away; refresh it from the network when there is signal.
+  const fresh = fetch(req).then(async (res) => {
+    if (res.ok && res.type !== "opaque") {
+      await cache.put(req.url, res.clone());
+      if (++tileWrites % 100 === 0) trimTiles(cache);
+    }
+    return res;
+  });
+  if (hit) { fresh.catch(() => {}); return hit; }
+  try { return await fresh; } catch { return new Response("", { status: 504, statusText: "Offline: this map area wasn't viewed before" }); }
+}
+async function trimTiles(cache) {
+  const keys = await cache.keys();
+  for (const k of keys.slice(0, Math.max(0, keys.length - MAX_TILES))) await cache.delete(k);
+}

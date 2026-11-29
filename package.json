@@ -6,7 +6,8 @@
     "dev": "vite",
     "build": "vite build && node scripts/precache.js",
     "preview": "vite preview",
-    "test": "node tests/unit.mjs"
+    "test": "node tests/unit.mjs && node tests/offline-5000.mjs",
+    "test:offline": "node tests/offline-5000.mjs"
   },
   "license": "MIT",
   "dependencies": {
@@ -14,6 +15,7 @@
     "@mediapipe/tasks-vision": "^1.2.3",
     "firebase": "^13.3.0",
     "jszip": "^3.10.2",
+    "leaflet": "^1.9.4",
     "pdfjs-dist": "^6.5.438"
   },
   "devDependencies": {

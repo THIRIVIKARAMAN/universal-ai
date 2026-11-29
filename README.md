@@ -18,9 +18,10 @@ inference**: Gemini Nano inside Chrome on the device, and Gemini in the cloud.
 | Exam practice | Timed multiple-choice tests from a topic or an uploaded PDF/DOCX/PPTX; navigation, mark for review, results by topic, answer review; a test in progress survives closing the app | Yes (Gemini Nano writes the questions) |
 | Document AI | Summary, key points, quiz, translation and Q&A for PDF, Word, PowerPoint and Excel files | Yes |
 | Hybrid AI page | Live status of Gemini Nano, the cloud and the network, the current routing decision, a log of recent requests with timings, and a local-only privacy switch | Yes |
+| Explore Map | Chennai map with routes: "Find my location" (asks only when tapped), start and destination search with suggestions, pick on the map, walking or driving, fastest or shortest, alternative routes, simple navigation (remaining distance and time, recalculate, stop). Merges the old "Find my way back" (save a spot, route back to it) | Yes, after a one-time "Download offline Chennai" (roads + places from OpenStreetMap, stored on the device): offline search, offline routes worked out on the device, offline road map, GPS navigation. Covers Ennore–Tambaram, Poonamallee–coast only |
 | Voice | Speak a question, hear the answer | Depends on the browser |
 | Schedule, projects, chat history | Saved on the device | Yes |
-| Photo cleaner | Blur removal, background removal, upscaling (see "Image tools" below) | Yes |
+| Photo cleaner | Scan clean-up, brightening, blur removal and enlarging with plain image processing (no AI model); other edits such as background removal use Gemini through Firebase AI Logic | Clean-up, blur removal and enlarging: yes |
 
 ## How Firebase AI Logic is used
 
@@ -80,27 +81,22 @@ predictions of real exam questions.
 
 ## Image tools and the competition rules
 
-The photo cleaner uses open-source image models that run in the browser **outside Firebase AI Logic**:
-MODNet, MediaPipe (DeepLab, face detector), U-2-Netp, Real-ESRGAN (converted from the official BSD-3
-release by `scripts/convert-realesrgan.py`) and RestoreFormer++ (Apache-2.0). They are image-processing
-tools, not the app's generative AI, and are listed here so judges can assess them separately.
-Test labs for them are in `lab.html` and `lab-enhance.html` (35 and 21 test photos):
+**All of the app's AI runs through Firebase AI Logic.** The photo tools that work on the device are plain
+image processing, not AI models: shadow removal and contrast for scans, blur measurement and
+deconvolution (`src/deblur.js`), smart sharpening and smooth resizing (`src/sharpen.js`). Edits that need
+AI, such as removing a background, are sent to Gemini through Firebase AI Logic (`editImageInCloud` in
+`src/firebase.js`).
 
-| Test | Result |
-|---|---|
-| Background removal, 20 exact-answer tests | accuracy 0.66 → 0.88 |
-| Upscale 2x vs plain resize, 21 photos | SSIM 0.888 → 0.905, better on 18 of 21 |
-| Upscale 4x vs plain resize | SSIM 0.729 → 0.766, better on 18 of 21 |
-| Smart sharpen | SSIM 0.838 → 0.864, better on 21 of 21 |
-| Blur removal, medium blur | SSIM 0.710 → 0.758, better on 19 of 21 |
-
-Restored faces are redrawn by an AI and are labelled as such in the app.
+Earlier in the project the app also had neural photo models running outside Firebase AI Logic (Real-ESRGAN,
+MODNet, U-2-Netp, MediaPipe, RestoreFormer++). To follow the rule they are **switched off and left out of
+the built and hosted app** (`EXTRA_PHOTO_AI = false` in `src/config.js`; model files are not in the repo, see `extras/photo-ai/README.md`).
+The `offline-test.html` page also calls Gemini Nano only through Firebase AI Logic.
 
 ## Tests
 
 - Unit tests for question parsing and learning progress (18 checks): see `tests/`.
 - Browser click-through of exam, tutor and hybrid pages in light/dark and phone size.
-- Photo test labs as above.
+- Photo tools: plain image processing on the device (see "Image tools" above).
 
 ## Run it locally
 
@@ -125,3 +121,28 @@ App Check uses reCAPTCHA Enterprise; open the app with `?appcheckdebug` to use a
 ## License
 
 MIT, see [LICENSE](LICENSE).
+
+## Explore Map: how routing works
+
+| | Online | Offline |
+|---|---|---|
+| Search | OpenStreetMap Nominatim (on Enter, max 1 request/second, Chennai only) plus the offline place list | Offline place list on the device (areas, stations, colleges, hospitals, sights, named roads) |
+| Routes | OSRM on routing.openstreetmap.de (FOSSGIS), car and foot profiles, up to 3 alternatives | A* search on this device over the offline road graph (`src/geo/router.js`); no network request |
+| "Fastest" | OSRM's normal-speed estimate | Road-class speed estimate (e.g. primary 35 km/h, residential 18 km/h, walking 4.8 km/h) |
+| "Shortest" | Shortest of OSRM's alternatives | True shortest distance on the graph |
+| Traffic | None. We never show traffic | None |
+| Location | Only after "Find my location" (one reading) or while navigation runs; stopped by Stop or on arrival | Same (GPS works without internet) |
+
+- The offline pack is built on the device from OpenStreetMap (Overpass API) in 12 tiles, then saved in the Cache API store `universal-ai-offline-maps`, which app updates never delete. The app asks the browser for persistent storage.
+- If a start or destination is outside the offline box, the app says so instead of guessing.
+- Map routing is completely separate from the AI: no location or map data is sent to Gemini.
+- Map data © OpenStreetMap contributors (ODbL). Routes online: FOSSGIS OSRM. Tiles: OSM, HOT, OpenTopoMap, OpenRailwayMap.
+
+## Offline answer accuracy
+
+Gemini Nano is small, so offline the app doesn't let it guess exact things:
+
+- **Calculator on the device** (`src/offline-facts.js`): arithmetic, brackets, powers, roots, percentages, HCF/LCM, primes, factorials, unit and temperature conversions, circle/rectangle/square/triangle areas, simple interest, speed. Answered exactly and labelled "Calculator (this device)".
+- **Checked fact list on the device**: capitals of all Indian states and union territories and 55 countries, 53 elements (symbol and atomic number), SI units, chemical formulas, physical constants, India basics, human body and space facts, standard formulas. Labelled "Checked fact list (this device)".
+- **Everything else goes to Gemini Nano**, with any checked facts and exact sums from the question added as "verified facts", so explanations use correct numbers.
+- **Test:** `npm run test:offline` runs 5,000 questions (calculations, facts, and open questions that must be left to Nano). Result: 5,000 / 5,000; also 15,000 / 15,000 on three other random sets. `offline-test.html` (linked from the Hybrid AI page) runs the same 5,000 in Chrome, including Gemini Nano for the open questions, and grades its answers.

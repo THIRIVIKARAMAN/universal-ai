@@ -4,7 +4,20 @@
     "ignore": [
       "firebase.json",
       "**/.*",
-      "**/node_modules/**"
+      "**/node_modules/**",
+      "ort/**",
+      "models/**",
+      "mediapipe/**",
+      "lab.html",
+      "lab-enhance.html",
+      "assets/lab-*",
+      "assets/labEnhance-*",
+      "assets/matting-*",
+      "assets/superres-*",
+      "assets/facerestore-*",
+      "assets/segment-*",
+      "assets/ort*",
+      "assets/vision_bundle-*"
     ],
     "rewrites": [
       {

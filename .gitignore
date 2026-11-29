@@ -13,3 +13,14 @@ dist/models/realesr-general-x4v3.onnx
 dist/models/realesr-x4v3-s*.onnx
 dist/assets/*asyncify*
 dist/assets/*jsep*
+# Extra photo AI models (switched off, see extras/photo-ai/README.md): not part of the app or the repo
+public/ort/
+public/models/
+public/mediapipe/
+dist/ort/
+dist/models/
+dist/mediapipe/
+dist/lab*.html
+extras/photo-ai/ort/
+extras/photo-ai/models/
+extras/photo-ai/mediapipe/
